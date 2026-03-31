@@ -287,20 +287,50 @@ def init_analyzer(file_bytes=None, file_name=None):
         
         # Validation and processing
         if 'argument_text' not in df.columns:
-            text_cols = [c for c in df.columns if 'text' in c.lower() or 'argument' in c.lower()]
+            text_cols = [c for c in df.columns if 'text' in c.lower() or 'argument' in c.lower() or 'sentence' in c.lower()]
             if text_cols:
                 df = df.rename(columns={text_cols[0]: 'argument_text'})
             else:
-                st.error("❌ Dataset must contain an 'argument_text' column.")
+                st.error("❌ Dataset must contain an 'argument_text' or 'sentence' column.")
                 return None, None
+                
+        # Downsample if too large
+        if len(df) > 2000:
+            st.info(f"⚡ Dataset contains {len(df)} rows. Sampling 2,000 rows to ensure optimal web app performance.")
+            df = df.sample(n=2000, random_state=42).copy()
+
+        missing_features = [col for col in FEATURE_COLS if col not in df.columns]
                 
         if 'strength_label' not in df.columns:
             label_cols = [c for c in df.columns if 'label' in c.lower() or 'strength' in c.lower()]
             if label_cols:
                 df = df.rename(columns={label_cols[0]: 'strength_label'})
             else:
-                st.error("❌ Dataset must contain a 'strength_label' column (values: strong, moderate, weak).")
-                return None, None
+                st.info("ℹ️ No 'strength_label' found. Generating pseudo-labels for training based on linguistic markers...")
+                
+                features_list = df['argument_text'].apply(compute_features).tolist()
+                features_df = pd.DataFrame(features_list)
+                
+                for col in features_df.columns:
+                    df[col] = features_df[col]
+                    
+                missing_features = [] # We just computed them
+                
+                def assign_pseudo_label(row):
+                    points = 0
+                    if row['evidence_count'] > 0: points += 2
+                    if row['citation_count'] > 0: points += 1
+                    if row['numeric_count'] > 0: points += 1
+                    if row['connective_count'] > 0: points += 1
+                    if row['strong_markers'] > 0: points += 1
+                    if row['weak_markers'] > 0: points -= 2
+                    if row['emotional_count'] > 0: points -= 1
+                    
+                    if points >= 3: return 'strong'
+                    elif points >= 1: return 'moderate'
+                    else: return 'weak'
+                
+                df['strength_label'] = df.apply(assign_pseudo_label, axis=1)
 
         # Process labels
         strength_to_label = {"strong": 2, "moderate": 1, "weak": 0}
@@ -312,7 +342,6 @@ def init_analyzer(file_bytes=None, file_name=None):
             df['topic'] = "Custom Dataset"
 
         # Check and compute missing features
-        missing_features = [col for col in FEATURE_COLS if col not in df.columns]
         if missing_features:
             features_list = df['argument_text'].apply(compute_features).tolist()
             features_df = pd.DataFrame(features_list)
@@ -514,7 +543,7 @@ def render_dataset_explorer(df):
             legend=dict(font=dict(size=12)),
         )
         fig.update_traces(textinfo="percent+label", textfont_size=13)
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
 
     with col2:
         topic_strength = df.groupby(["topic", "strength_label"]).size().reset_index(name="Count")
@@ -534,7 +563,7 @@ def render_dataset_explorer(df):
             margin=dict(t=50, b=100, l=50, r=30),
             legend_title_text="Strength",
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
 
     # Feature distributions
     st.markdown('<div class="section-header">🔬 Feature Analysis</div>', unsafe_allow_html=True)
@@ -556,7 +585,7 @@ def render_dataset_explorer(df):
             showlegend=False,
             margin=dict(t=50, b=30, l=50, r=30),
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
 
     with col2:
         fig = px.box(
@@ -573,7 +602,7 @@ def render_dataset_explorer(df):
             showlegend=False,
             margin=dict(t=50, b=30, l=50, r=30),
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
 
     # Feature correlation heatmap
     st.markdown('<div class="section-header">🌡️ Feature Correlation Matrix</div>', unsafe_allow_html=True)
@@ -592,7 +621,7 @@ def render_dataset_explorer(df):
         margin=dict(t=50, b=30, l=30, r=30),
         height=600,
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # Data table
     st.markdown('<div class="section-header">📋 Sample Data</div>', unsafe_allow_html=True)
@@ -600,7 +629,7 @@ def render_dataset_explorer(df):
                     "word_count", "evidence_count", "connective_count"]
     st.dataframe(
         df[display_cols].head(20),
-        use_container_width=True,
+        width="stretch",
         height=400,
     )
 
@@ -646,7 +675,7 @@ def render_model_performance(analyzer):
         margin=dict(t=60, b=60, l=50, r=30),
         height=450,
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # Per-model details
     st.markdown('<div class="section-header">📊 Detailed Classification Reports</div>', unsafe_allow_html=True)
@@ -669,7 +698,7 @@ def render_model_performance(analyzer):
                 "F1-Score": [report["Weak"]["f1-score"], report["Moderate"]["f1-score"], report["Strong"]["f1-score"]],
                 "Support": [int(report["Weak"]["support"]), int(report["Moderate"]["support"]), int(report["Strong"]["support"])],
             })
-            st.dataframe(report_df, use_container_width=True, hide_index=True)
+            st.dataframe(report_df, width="stretch", hide_index=True)
 
             # Confusion matrix
             cm = m["confusion_matrix"]
@@ -689,7 +718,7 @@ def render_model_performance(analyzer):
                 margin=dict(t=50, b=30, l=50, r=30),
                 height=350,
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width='stretch')
 
     # Feature importance
     if analyzer.feature_importances:
@@ -719,7 +748,7 @@ def render_model_performance(analyzer):
                 showlegend=False,
                 coloraxis_showscale=False,
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width='stretch')
 
 
 def render_comparison_tool(analyzer):
@@ -761,7 +790,7 @@ def render_comparison_tool(analyzer):
         key="compare_model"
     )
 
-    if st.button("⚡ Compare Arguments", key="compare_btn", use_container_width=True):
+    if st.button("⚡ Compare Arguments", key="compare_btn", width="stretch"):
         if arg_a.strip() and arg_b.strip():
             result_a = analyzer.predict(arg_a.strip(), model_name)
             result_b = analyzer.predict(arg_b.strip(), model_name)
@@ -820,7 +849,7 @@ def render_comparison_tool(analyzer):
                 showlegend=True,
                 legend=dict(orientation="h", y=-0.1),
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width='stretch')
         else:
             st.warning("Please enter both arguments to compare.")
 
@@ -933,7 +962,7 @@ def main():
             placeholder="Type or paste a debate argument here... For example: 'AI regulation is necessary because algorithmic bias has been shown to harm marginalized communities...'",
         )
 
-        if st.button("🚀 Analyze Argument", use_container_width=True, type="primary"):
+        if st.button("🚀 Analyze Argument", width="stretch", type="primary"):
             if user_input.strip():
                 with st.spinner("🔍 Analyzing argument with NLP pipeline..."):
                     time.sleep(0.5)  # Brief pause for UX
